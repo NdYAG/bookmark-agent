@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import type {
   CategoryInfo,
   GridBookmarkItem,
@@ -181,11 +182,17 @@ export const BookmarkGrid: React.FC<BookmarkGridProps> = ({
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
+    // Commit the new width synchronously, inside the browser's resize-observation step: the cards
+    // then resize in that same frame, and their own observer (deeper in the tree, so delivered in
+    // a later pass before paint) re-lays them out. A plain setState would commit the new widths in
+    // a later task, so a frame could paint resized cards at their old positions.
     const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
+      const entry = entries[entries.length - 1];
+      if (!entry) return;
+      flushSync(() => {
         setViewportWidth(entry.contentRect.width);
         setViewportHeight(entry.contentRect.height);
-      }
+      });
     });
     ro.observe(el);
     return () => ro.disconnect();
@@ -206,13 +213,13 @@ export const BookmarkGrid: React.FC<BookmarkGridProps> = ({
     Math.floor((viewportWidth - GRID_PAD_X * 2 - (cols - 1) * GRID_GAP) / cols),
   );
 
-  // Measured card heights, keyed by item id and only valid for the width they were measured at.
-  const measuredRef = useRef<Map<string, { w: number; h: number }>>(new Map());
+  // Measured card sizes by item id: total height, the width it was measured at, and the cover's
+  // share of that height. Covers are square, so at another width the cover part scales exactly and
+  // only the text part is approximate until the card is re-measured. Keeping these across widths is
+  // what stops cards jumping while the split divider is dragged.
+  const measuredRef = useRef<Map<string, { w: number; h: number; coverH: number }>>(new Map());
   const [measureVersion, setMeasureVersion] = useState(0);
-  const measureRafRef = useRef<number | null>(null);
   const cardElsRef = useRef<Map<string, HTMLElement>>(new Map());
-  const cardWidthRef = useRef(cardWidth);
-  cardWidthRef.current = cardWidth;
 
   const resizeObserver = useMemo(() => {
     if (typeof ResizeObserver === "undefined") return null;
@@ -222,30 +229,24 @@ export const BookmarkGrid: React.FC<BookmarkGridProps> = ({
         const el = entry.target as HTMLElement;
         const id = el.dataset.itemId;
         if (!id) continue;
-        const h = entry.borderBoxSize?.[0]?.blockSize ?? el.offsetHeight;
-        const w = cardWidthRef.current;
+        const box = entry.borderBoxSize?.[0];
+        const h = box?.blockSize ?? el.offsetHeight;
+        const w = box?.inlineSize ?? el.offsetWidth;
+        const coverEl = el.querySelector<HTMLElement>(".grid-item-cover-wrap");
+        const coverH = coverEl ? coverEl.offsetHeight : 0;
         const prev = measuredRef.current.get(id);
-        if (!prev || prev.w !== w || Math.abs(prev.h - h) > 0.5) {
-          measuredRef.current.set(id, { w, h });
+        if (!prev || Math.abs(prev.w - w) > 0.5 || Math.abs(prev.h - h) > 0.5 || prev.coverH !== coverH) {
+          measuredRef.current.set(id, { w, h, coverH });
           changed = true;
         }
       }
-      if (changed && measureRafRef.current === null) {
-        measureRafRef.current = requestAnimationFrame(() => {
-          measureRafRef.current = null;
-          setMeasureVersion((v) => v + 1);
-        });
-      }
+      // ResizeObserver runs after layout but before paint: re-lay out synchronously so a card that
+      // just grew a text line never paints on top of the card below it for a frame.
+      if (changed) flushSync(() => setMeasureVersion((v) => v + 1));
     });
   }, []);
 
-  useEffect(
-    () => () => {
-      resizeObserver?.disconnect();
-      if (measureRafRef.current !== null) cancelAnimationFrame(measureRafRef.current);
-    },
-    [resizeObserver],
-  );
+  useEffect(() => () => resizeObserver?.disconnect(), [resizeObserver]);
 
   // One stable ref callback per id, so React doesn't detach/reattach the observer every render.
   const cardRefCallbacks = useRef<Map<string, (el: HTMLElement | null) => void>>(new Map());
@@ -270,19 +271,71 @@ export const BookmarkGrid: React.FC<BookmarkGridProps> = ({
     return cb;
   };
 
+  // First-seen height estimate for cards not measured yet, stored like a measurement so it scales
+  // smoothly with width instead of jumping whenever the chars-per-line estimate changes.
+  const estimatesRef = useRef<Map<string, { w: number; h: number; coverH: number }>>(new Map());
+
+  // Column per item, kept stable while the column count and item order hold. Re-running the greedy
+  // "shortest column" pick on every relayout lets a few pixels of height change flip a card (and
+  // every card after it) to another column, which is what flickered during divider drags.
+  // Everything up to the last measured card is pinned; only the tail after it (below anything
+  // that has been on screen) is still placed greedily, which keeps the columns balanced.
+  const columnsRef = useRef<{ cols: number; ids: string[]; col: number[]; pinnedUpTo: number }>({
+    cols: 0,
+    ids: [],
+    col: [],
+    pinnedUpTo: -1,
+  });
+
   // Shortest-column masonry: keeps reading order roughly left-to-right, top-to-bottom.
   const layout = useMemo(() => {
+    const scaled = (m: { w: number; h: number; coverH: number }): number => {
+      if (Math.abs(m.w - cardWidth) <= 0.5 || m.w <= 0) return m.h;
+      return m.h - m.coverH + (m.coverH * cardWidth) / m.w;
+    };
+    const heightOf = (item: GridBookmarkItem): number => {
+      const m = measuredRef.current.get(item.id);
+      if (m) return scaled(m);
+      let e = estimatesRef.current.get(item.id);
+      if (!e) {
+        const hasCover = Boolean(coverProxyUrl(item.cover_url));
+        e = {
+          w: cardWidth,
+          h: estimateCardHeight(item, cardWidth, hasCover),
+          coverH: hasCover ? cardWidth : 0,
+        };
+        estimatesRef.current.set(item.id, e);
+      }
+      return scaled(e);
+    };
+
+    // Reuse assignments for the unchanged prefix of the list (same cols, same ids in order),
+    // up to the last card that had been measured at the previous layout.
+    const prev = columnsRef.current;
+    let keep = 0;
+    if (prev.cols === cols) {
+      const n = Math.min(prev.ids.length, items.length, prev.pinnedUpTo + 1);
+      while (keep < n && prev.ids[keep] === items[keep].id) keep++;
+    }
+
+    const ids: string[] = new Array(items.length);
+    const colOf: number[] = new Array(items.length);
+    let pinnedUpTo = -1;
     const colHeights = new Array<number>(cols).fill(GRID_PAD_TOP);
     const cells: MasonryCell[] = [];
     const indexById = new Map<string, number>();
-    for (const item of items) {
-      const m = measuredRef.current.get(item.id);
-      const height =
-        m && m.w === cardWidth
-          ? m.h
-          : estimateCardHeight(item, cardWidth, Boolean(coverProxyUrl(item.cover_url)));
-      let col = 0;
-      for (let c = 1; c < cols; c++) if (colHeights[c] < colHeights[col] - 1) col = c;
+    items.forEach((item, i) => {
+      const height = heightOf(item);
+      let col: number;
+      if (i < keep) {
+        col = prev.col[i];
+      } else {
+        col = 0;
+        for (let c = 1; c < cols; c++) if (colHeights[c] < colHeights[col] - 1) col = c;
+      }
+      if (measuredRef.current.has(item.id)) pinnedUpTo = i;
+      ids[i] = item.id;
+      colOf[i] = col;
       indexById.set(item.id, cells.length);
       cells.push({
         item,
@@ -291,7 +344,8 @@ export const BookmarkGrid: React.FC<BookmarkGridProps> = ({
         height,
       });
       colHeights[col] += height + GRID_GAP;
-    }
+    });
+    columnsRef.current = { cols, ids, col: colOf, pinnedUpTo: Math.max(pinnedUpTo, keep - 1) };
     return { cells, indexById, totalHeight: Math.max(...colHeights) };
     // measureVersion invalidates the memo when measured heights change
     // eslint-disable-next-line react-hooks/exhaustive-deps
