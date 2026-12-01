@@ -1076,9 +1076,22 @@ textarea {
   padding-top: 5px;
   border-top: 1px solid var(--border);
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 6px;
+}
+
+/* Button labels never wrap; when the card is too narrow the action group moves to its own line. */
+.grid-item-footer button {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.grid-item-footer-actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
 }
 
 .item-id-code {

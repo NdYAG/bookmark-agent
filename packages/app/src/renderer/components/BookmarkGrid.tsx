@@ -732,7 +732,7 @@ export const BookmarkGrid: React.FC<BookmarkGridProps> = ({
                             >
                               以此为目标
                             </button>
-                            <div style={{ display: "flex", gap: 6 }}>
+                            <div className="grid-item-footer-actions">
                               <button
                                 type="button"
                                 className="ghost"
