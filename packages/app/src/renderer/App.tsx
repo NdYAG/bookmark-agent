@@ -12,9 +12,25 @@ import { BookmarkGrid } from "./components/BookmarkGrid";
 import { ChatPane, type StreamingDraft } from "./components/ChatPane";
 import { OnboardingModal } from "./components/OnboardingModal";
 import { SettingsModal } from "./components/SettingsModal";
+import { SplitDivider } from "./components/SplitDivider";
+
+/** Chat column share of the split; 0.44 is the width the fixed 44% / 56% layout used to give it. */
+const DEFAULT_CHAT_FRACTION = 0.44;
+const CHAT_FRACTION_KEY = "bookmark-agent.chatFraction";
+
+function loadChatFraction(): number {
+  try {
+    const v = Number(localStorage.getItem(CHAT_FRACTION_KEY));
+    return v > 0.05 && v < 0.95 ? v : DEFAULT_CHAT_FRACTION;
+  } catch {
+    return DEFAULT_CHAT_FRACTION;
+  }
+}
 
 export const App: React.FC = () => {
   const [meta, setMeta] = useState<MetaResponse | null>(null);
+  const splitRef = useRef<HTMLElement | null>(null);
+  const [chatFraction, setChatFraction] = useState(loadChatFraction);
   const [items, setItems] = useState<GridBookmarkItem[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -295,51 +311,11 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      <main className="main-split">
-        <ChatPane
-          sessions={sessions}
-          activeSessionId={activeSessionId}
-          messages={messages}
-          streaming={streaming}
-          attachedItems={attachedItems}
-          allowWrites={allowWrites}
-          developerView={developerView}
-          jumpMessageId={jumpMessageId}
-          onSelectSession={(sid) => {
-            setJumpMessageId(null);
-            setActiveSessionId(sid);
-          }}
-          onNewSession={async () => {
-            const created = await window.bookmarkApi.chat.createSession("新对话");
-            setSessions((prev) => [created, ...prev]);
-            setActiveSessionId(created.id);
-            setMessages([]);
-            setJumpMessageId(null);
-          }}
-          onSearchMessages={(q) => window.bookmarkApi.chat.searchMessages(q, 20)}
-          onJumpToHit={(hit: SearchMessageHit) => {
-            setActiveSessionId(hit.sessionId);
-            setJumpMessageId(hit.messageId);
-          }}
-          onSendMessage={handleSendMessage}
-          onClearAttached={() => setAttachedItems([])}
-          onRemoveAttached={(itemId) =>
-            setAttachedItems((prev) => prev.filter((i) => i.id !== itemId))
-          }
-          onDropItems={(dropped) =>
-            // Dropping adds to what is already attached (deduped), so several drags build one set.
-            setAttachedItems((prev) => {
-              const seen = new Set(prev.map((i) => i.id));
-              return [...prev, ...dropped.filter((i) => !seen.has(i.id))];
-            })
-          }
-          onToggleWrites={async (allow) => {
-            setAllowWrites(allow);
-            await window.bookmarkApi.chat.setWriteMode(allow);
-          }}
-          onCardClick={handleCardClick}
-        />
-
+      <main
+        ref={splitRef}
+        className="main-split"
+        style={{ "--chat-frac": chatFraction } as React.CSSProperties}
+      >
         <BookmarkGrid
           meta={meta}
           items={items}
@@ -384,6 +360,64 @@ export const App: React.FC = () => {
           onConfirmPending={async (itemId, categoryId) => {
             await window.bookmarkApi.meta.confirmCategory(itemId, categoryId);
           }}
+        />
+
+        <SplitDivider
+          containerRef={splitRef}
+          fraction={chatFraction}
+          defaultFraction={DEFAULT_CHAT_FRACTION}
+          onChange={setChatFraction}
+          onCommit={(f) => {
+            try {
+              localStorage.setItem(CHAT_FRACTION_KEY, String(f));
+            } catch {
+              // Storage unavailable: the width just isn't remembered.
+            }
+          }}
+        />
+
+        <ChatPane
+          sessions={sessions}
+          activeSessionId={activeSessionId}
+          messages={messages}
+          streaming={streaming}
+          attachedItems={attachedItems}
+          allowWrites={allowWrites}
+          developerView={developerView}
+          jumpMessageId={jumpMessageId}
+          onSelectSession={(sid) => {
+            setJumpMessageId(null);
+            setActiveSessionId(sid);
+          }}
+          onNewSession={async () => {
+            const created = await window.bookmarkApi.chat.createSession("新对话");
+            setSessions((prev) => [created, ...prev]);
+            setActiveSessionId(created.id);
+            setMessages([]);
+            setJumpMessageId(null);
+          }}
+          onSearchMessages={(q) => window.bookmarkApi.chat.searchMessages(q, 20)}
+          onJumpToHit={(hit: SearchMessageHit) => {
+            setActiveSessionId(hit.sessionId);
+            setJumpMessageId(hit.messageId);
+          }}
+          onSendMessage={handleSendMessage}
+          onClearAttached={() => setAttachedItems([])}
+          onRemoveAttached={(itemId) =>
+            setAttachedItems((prev) => prev.filter((i) => i.id !== itemId))
+          }
+          onDropItems={(dropped) =>
+            // Dropping adds to what is already attached (deduped), so several drags build one set.
+            setAttachedItems((prev) => {
+              const seen = new Set(prev.map((i) => i.id));
+              return [...prev, ...dropped.filter((i) => !seen.has(i.id))];
+            })
+          }
+          onToggleWrites={async (allow) => {
+            setAllowWrites(allow);
+            await window.bookmarkApi.chat.setWriteMode(allow);
+          }}
+          onCardClick={handleCardClick}
         />
       </main>
 

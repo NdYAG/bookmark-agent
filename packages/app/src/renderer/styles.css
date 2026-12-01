@@ -119,25 +119,82 @@ textarea {
   border: 1px solid var(--accent-border);
 }
 
+/* Bookmark grid (left) | divider | chat (right). The chat column follows --chat-frac (set from
+   App, dragged via .split-divider) but never drops below --chat-min, and never squeezes the grid
+   below --grid-min. SplitDivider reads these same vars when clamping a drag. */
 .main-split {
+  --grid-min: 360px;
+  --chat-min: 380px;
+  --divider-w: 6px;
+  --chat-frac: 0.44;
   flex: 1;
+  min-height: 0;
   display: grid;
-  grid-template-columns: 44% 56%;
+  grid-template-columns:
+    minmax(var(--grid-min), 1fr)
+    var(--divider-w)
+    clamp(
+      var(--chat-min),
+      calc(var(--chat-frac) * 100%),
+      calc(100% - var(--grid-min) - var(--divider-w))
+    );
   overflow: hidden;
 }
 
-/* Chat + History Sidebar */
+/* The history sidebar needs its own room on top of the chat column's min width. */
+.main-split:has(.history-sidebar) {
+  --chat-min: 590px;
+}
+
+.main-split > * {
+  min-width: 0;
+}
+
+.split-divider {
+  position: relative;
+  cursor: col-resize;
+  touch-action: none;
+  background: var(--bg-deep);
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  transition: background-color 0.12s ease;
+}
+
+.split-divider:hover,
+.split-divider.dragging {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.split-divider:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Wider invisible grab area than the visible 6px strip. */
+.split-divider::before {
+  content: "";
+  position: absolute;
+  inset: 0 -4px;
+}
+
+body.split-resizing,
+body.split-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+/* Chat + History Sidebar (sidebar on the right) */
 .chat-shell {
   display: flex;
   height: 100%;
   overflow: hidden;
-  border-right: 1px solid var(--border);
 }
 
 .history-sidebar {
   width: 210px;
   background: var(--bg-deep);
-  border-right: 1px solid var(--border);
+  border-left: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
@@ -1200,6 +1257,8 @@ button.link-btn {
   padding: 0;
   font-size: var(--fs-xs);
   font-weight: 400;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 button.link-btn:hover {

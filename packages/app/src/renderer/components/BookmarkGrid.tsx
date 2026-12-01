@@ -790,7 +790,7 @@ export const BookmarkGrid: React.FC<BookmarkGridProps> = ({
                       style={{ position: "absolute", top, left, width: cardWidth }}
                       aria-selected={isSelected}
                       draggable
-                      title="拖到左侧对话框，可附加给 Agent"
+                      title="拖到右侧对话框，可附加给 Agent"
                       onDragStart={(e) => handleDragStart(e, item)}
                       onDragEnd={handleDragEnd}
                       onClick={() => {

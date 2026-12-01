@@ -60,7 +60,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   onToggleWrites,
   onCardClick,
 }) => {
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [input, setInput] = useState("");
   const [historyQuery, setHistoryQuery] = useState("");
   const [searchHits, setSearchHits] = useState<SearchMessageHit[]>([]);
@@ -151,65 +151,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
   return (
     <div className="chat-shell">
-      {/* Collapsible History & FTS5 Search Sidebar */}
-      {sidebarOpen && (
-        <aside className="history-sidebar">
-          <div className="sidebar-top">
-            <button type="button" style={{ flex: 1 }} onClick={onNewSession}>
-              + 新对话
-            </button>
-          </div>
-          <div className="sidebar-search">
-            <input
-              type="text"
-              value={historyQuery}
-              onChange={(e) => setHistoryQuery(e.target.value)}
-              placeholder="全文搜索历史消息..."
-            />
-          </div>
-
-          {historyQuery.trim() ? (
-            <div className="sidebar-list">
-              <div className="sidebar-section-label">搜索结果 ({searchHits.length})</div>
-              {searchHits.length === 0 && (
-                <div className="muted-sm" style={{ padding: "8px 10px" }}>
-                  无匹配消息
-                </div>
-              )}
-              {searchHits.map((hit) => (
-                <button
-                  key={hit.messageId}
-                  type="button"
-                  className="session-item"
-                  onClick={() => {
-                    onJumpToHit(hit);
-                    setHistoryQuery("");
-                  }}
-                >
-                  <div className="session-title">{hit.sessionTitle}</div>
-                  <div className="session-preview">{hit.text.slice(0, 60)}</div>
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div className="sidebar-list">
-              <div className="sidebar-section-label">历史会话 ({sessions.length})</div>
-              {sessions.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  className={`session-item ${s.id === activeSessionId ? "active" : ""}`}
-                  onClick={() => onSelectSession(s.id)}
-                >
-                  <div className="session-title">{s.title}</div>
-                  <div className="session-preview">{s.message_count ?? 0} 条消息</div>
-                </button>
-              ))}
-            </div>
-          )}
-        </aside>
-      )}
-
       {/* Main Chat + A2UI Column */}
       <section className={`chat-pane ${dropActive ? "drop-active" : ""}`} {...dropHandlers}>
         {dropActive && (
@@ -218,13 +159,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           </div>
         )}
         <div className="chat-subheader">
-          <button
-            type="button"
-            className="ghost"
-            onClick={() => setSidebarOpen((v) => !v)}
-          >
-            {sidebarOpen ? "◀ 隐藏历史" : "▶ 会话历史"}
-          </button>
           <label className="write-toggle">
             <input
               type="checkbox"
@@ -233,13 +167,22 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             />
             允许写操作 (add/update/remove)
           </label>
+          <button
+            type="button"
+            className="ghost"
+            aria-expanded={sidebarOpen}
+            aria-controls="chat-history-sidebar"
+            onClick={() => setSidebarOpen((v) => !v)}
+          >
+            {sidebarOpen ? "隐藏历史 ▶" : "◀ 会话历史"}
+          </button>
         </div>
 
         <div className="chat-messages">
           {messages.length === 0 && !streaming && (
             <div className="msg assistant">
               <div className="msg-text">
-                你好！我是你的个人收藏管理 Agent，已接入 X 与小红书的全部收藏。你可以直接提问检索、跨平台对比主题，或者在右侧右键查看「相关收藏」/ 多选条目一起探讨。点击回答中的 A2UI 卡片可在右侧自动高亮定位。
+                你好！我是你的个人收藏管理 Agent，已接入 X 与小红书的全部收藏。你可以直接提问检索、跨平台对比主题，或者在左侧右键查看「相关收藏」/ 多选或拖拽条目到这里一起探讨。点击回答中的 A2UI 卡片可在左侧自动高亮定位。
               </div>
             </div>
           )}
@@ -366,13 +309,72 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleInputKeyDown}
             aria-label="向 Agent 提问"
-            placeholder={"提问收藏（如：我在小红书和 X 上收藏过哪些动效设计案例？）\nEnter 发送 · Shift+Enter 换行 · 可把右侧卡片拖到这里"}
+            placeholder={"提问收藏（如：我在小红书和 X 上收藏过哪些动效设计案例？）\nEnter 发送 · Shift+Enter 换行 · 可把左侧卡片拖到这里"}
           />
           <button type="submit" disabled={Boolean(streaming)}>
             发送
           </button>
         </form>
       </section>
+
+      {/* Collapsible History & FTS5 Search Sidebar (right of the chat, hidden by default) */}
+      {sidebarOpen && (
+        <aside id="chat-history-sidebar" className="history-sidebar" aria-label="会话历史">
+          <div className="sidebar-top">
+            <button type="button" style={{ flex: 1 }} onClick={onNewSession}>
+              + 新对话
+            </button>
+          </div>
+          <div className="sidebar-search">
+            <input
+              type="text"
+              value={historyQuery}
+              onChange={(e) => setHistoryQuery(e.target.value)}
+              placeholder="全文搜索历史消息..."
+            />
+          </div>
+
+          {historyQuery.trim() ? (
+            <div className="sidebar-list">
+              <div className="sidebar-section-label">搜索结果 ({searchHits.length})</div>
+              {searchHits.length === 0 && (
+                <div className="muted-sm" style={{ padding: "8px 10px" }}>
+                  无匹配消息
+                </div>
+              )}
+              {searchHits.map((hit) => (
+                <button
+                  key={hit.messageId}
+                  type="button"
+                  className="session-item"
+                  onClick={() => {
+                    onJumpToHit(hit);
+                    setHistoryQuery("");
+                  }}
+                >
+                  <div className="session-title">{hit.sessionTitle}</div>
+                  <div className="session-preview">{hit.text.slice(0, 60)}</div>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="sidebar-list">
+              <div className="sidebar-section-label">历史会话 ({sessions.length})</div>
+              {sessions.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  className={`session-item ${s.id === activeSessionId ? "active" : ""}`}
+                  onClick={() => onSelectSession(s.id)}
+                >
+                  <div className="session-title">{s.title}</div>
+                  <div className="session-preview">{s.message_count ?? 0} 条消息</div>
+                </button>
+              ))}
+            </div>
+          )}
+        </aside>
+      )}
     </div>
   );
 };
