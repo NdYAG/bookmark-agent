@@ -323,6 +323,16 @@ export const App: React.FC = () => {
           }}
           onSendMessage={handleSendMessage}
           onClearAttached={() => setAttachedItems([])}
+          onRemoveAttached={(itemId) =>
+            setAttachedItems((prev) => prev.filter((i) => i.id !== itemId))
+          }
+          onDropItems={(dropped) =>
+            // Dropping adds to what is already attached (deduped), so several drags build one set.
+            setAttachedItems((prev) => {
+              const seen = new Set(prev.map((i) => i.id));
+              return [...prev, ...dropped.filter((i) => !seen.has(i.id))];
+            })
+          }
           onToggleWrites={async (allow) => {
             setAllowWrites(allow);
             await window.bookmarkApi.chat.setWriteMode(allow);

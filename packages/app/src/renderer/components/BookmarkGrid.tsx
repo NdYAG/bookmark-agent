@@ -8,6 +8,7 @@ import type {
   RelatedResponse,
   SyncProgressEvent,
 } from "../../shared/types";
+import { BOOKMARK_DRAG_MIME, SOURCE_INFO } from "./source-info";
 
 interface BookmarkGridProps {
   meta: MetaResponse | null;
@@ -44,11 +45,6 @@ interface BookmarkGridProps {
   onConfirmPending: (itemId: string, categoryId: string) => Promise<void>;
 }
 
-const SOURCE_INFO: Record<string, { label: string; icon: string; cls: string }> = {
-  x: { label: "X", icon: "𝕏", cls: "source-x" },
-  xhs: { label: "小红书", icon: "📕", cls: "source-xhs" },
-  manual: { label: "手动", icon: "🔗", cls: "source-manual" },
-};
 
 const MEDIA_LABELS: Record<string, string> = {
   post: "帖子",
@@ -57,11 +53,39 @@ const MEDIA_LABELS: Record<string, string> = {
   link: "🔗 外链",
 };
 
-const GRID_PADDING_X = 28;
+const GRID_PAD_X = 14;
+const GRID_PAD_TOP = 12;
 const GRID_GAP = 12;
 const CARD_MIN_WIDTH = 200;
-const CARD_BODY_HEIGHT = 226;
-const OVERSCAN_ROWS = 3;
+const OVERSCAN_PX = 800;
+
+// Card body height estimate for cards not measured yet (padding + top row + pills + footer + gaps),
+// refined by ResizeObserver once the card renders. Values mirror styles.css.
+const BODY_CHROME_PX = 20 + 22 + 24 + 30 + 6 * 4;
+const TITLE_LINE_PX = 20;
+const EXCERPT_LINE_PX = 18;
+const EXCERPT_CHAR_PX = 13;
+
+function estimateCardHeight(item: GridBookmarkItem, cardWidth: number, hasCover: boolean): number {
+  const textWidth = Math.max(80, cardWidth - 22);
+  const charsPerLine = Math.max(8, Math.floor(textWidth / EXCERPT_CHAR_PX));
+  const titleLines = Math.min(2, Math.max(1, Math.ceil((item.title || "").length / charsPerLine)));
+  const excerptLen = Math.min((item.excerpt || "").length, hasCover ? 180 : 420);
+  const excerptLines = Math.min(hasCover ? 3 : 10, Math.ceil(excerptLen / charsPerLine));
+  return (
+    (hasCover ? cardWidth : 0) +
+    BODY_CHROME_PX +
+    titleLines * TITLE_LINE_PX +
+    excerptLines * EXCERPT_LINE_PX
+  );
+}
+
+interface MasonryCell {
+  item: GridBookmarkItem;
+  top: number;
+  left: number;
+  height: number;
+}
 const HIGH_PRECISION_RE = /^精判高相关/;
 const SEMANTIC_SIMILAR_RE = /^语义相近/;
 
@@ -76,8 +100,12 @@ function resolveRelatedGroupLabel(
   return primary;
 }
 
+// Covers that failed to load this session. Masonry cards render them as text-only on remount,
+// instead of flashing an empty square that then collapses and shifts the columns.
+const failedCovers = new Set<string>();
+
 function coverProxyUrl(remoteUrl: string | null): string | null {
-  if (!remoteUrl) return null;
+  if (!remoteUrl || failedCovers.has(remoteUrl)) return null;
   if (typeof window !== "undefined" && (window as any).bookmarkApi) {
     return `bookmark-cover://fetch?url=${encodeURIComponent(remoteUrl)}`;
   }
@@ -171,39 +199,138 @@ export const BookmarkGrid: React.FC<BookmarkGridProps> = ({
 
   const cols = Math.max(
     1,
-    Math.floor((viewportWidth - GRID_PADDING_X + GRID_GAP) / (CARD_MIN_WIDTH + GRID_GAP)),
+    Math.floor((viewportWidth - GRID_PAD_X * 2 + GRID_GAP) / (CARD_MIN_WIDTH + GRID_GAP)),
   );
   const cardWidth = Math.max(
     180,
-    (viewportWidth - GRID_PADDING_X - (cols - 1) * GRID_GAP) / cols,
+    Math.floor((viewportWidth - GRID_PAD_X * 2 - (cols - 1) * GRID_GAP) / cols),
   );
-  const coverHeight = Math.round(cardWidth);
-  const cardHeight = coverHeight + CARD_BODY_HEIGHT;
-  const rowHeight = cardHeight + GRID_GAP;
+
+  // Measured card heights, keyed by item id and only valid for the width they were measured at.
+  const measuredRef = useRef<Map<string, { w: number; h: number }>>(new Map());
+  const [measureVersion, setMeasureVersion] = useState(0);
+  const measureRafRef = useRef<number | null>(null);
+  const cardElsRef = useRef<Map<string, HTMLElement>>(new Map());
+  const cardWidthRef = useRef(cardWidth);
+  cardWidthRef.current = cardWidth;
+
+  const resizeObserver = useMemo(() => {
+    if (typeof ResizeObserver === "undefined") return null;
+    return new ResizeObserver((entries) => {
+      let changed = false;
+      for (const entry of entries) {
+        const el = entry.target as HTMLElement;
+        const id = el.dataset.itemId;
+        if (!id) continue;
+        const h = entry.borderBoxSize?.[0]?.blockSize ?? el.offsetHeight;
+        const w = cardWidthRef.current;
+        const prev = measuredRef.current.get(id);
+        if (!prev || prev.w !== w || Math.abs(prev.h - h) > 0.5) {
+          measuredRef.current.set(id, { w, h });
+          changed = true;
+        }
+      }
+      if (changed && measureRafRef.current === null) {
+        measureRafRef.current = requestAnimationFrame(() => {
+          measureRafRef.current = null;
+          setMeasureVersion((v) => v + 1);
+        });
+      }
+    });
+  }, []);
+
+  useEffect(
+    () => () => {
+      resizeObserver?.disconnect();
+      if (measureRafRef.current !== null) cancelAnimationFrame(measureRafRef.current);
+    },
+    [resizeObserver],
+  );
+
+  // One stable ref callback per id, so React doesn't detach/reattach the observer every render.
+  const cardRefCallbacks = useRef<Map<string, (el: HTMLElement | null) => void>>(new Map());
+  const cardRef = (id: string) => {
+    let cb = cardRefCallbacks.current.get(id);
+    if (!cb) {
+      cb = (el: HTMLElement | null) => {
+        const prev = cardElsRef.current.get(id);
+        if (prev && prev !== el) {
+          resizeObserver?.unobserve(prev);
+          cardElsRef.current.delete(id);
+        }
+        if (el) {
+          cardElsRef.current.set(id, el);
+          resizeObserver?.observe(el);
+        } else {
+          cardRefCallbacks.current.delete(id);
+        }
+      };
+      cardRefCallbacks.current.set(id, cb);
+    }
+    return cb;
+  };
+
+  // Shortest-column masonry: keeps reading order roughly left-to-right, top-to-bottom.
+  const layout = useMemo(() => {
+    const colHeights = new Array<number>(cols).fill(GRID_PAD_TOP);
+    const cells: MasonryCell[] = [];
+    const indexById = new Map<string, number>();
+    for (const item of items) {
+      const m = measuredRef.current.get(item.id);
+      const height =
+        m && m.w === cardWidth
+          ? m.h
+          : estimateCardHeight(item, cardWidth, Boolean(coverProxyUrl(item.cover_url)));
+      let col = 0;
+      for (let c = 1; c < cols; c++) if (colHeights[c] < colHeights[col] - 1) col = c;
+      indexById.set(item.id, cells.length);
+      cells.push({
+        item,
+        top: colHeights[col],
+        left: GRID_PAD_X + col * (cardWidth + GRID_GAP),
+        height,
+      });
+      colHeights[col] += height + GRID_GAP;
+    }
+    return { cells, indexById, totalHeight: Math.max(...colHeights) };
+    // measureVersion invalidates the memo when measured heights change
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, cols, cardWidth, measureVersion]);
 
   // Scroll highlighted item into view when triggered from A2UI card click
   useEffect(() => {
     if (!highlightedId || relatedView || !scrollRef.current) return;
-    const idx = items.findIndex((it) => it.id === highlightedId);
-    if (idx >= 0) {
-      const row = Math.floor(idx / cols);
+    const idx = layout.indexById.get(highlightedId);
+    if (idx !== undefined) {
       scrollRef.current.scrollTo({
-        top: Math.max(0, row * rowHeight - 80),
+        top: Math.max(0, layout.cells[idx].top - 80),
         behavior: "smooth",
       });
     }
-  }, [highlightedId, items, relatedView, cols, rowHeight]);
+    // Only re-run when the highlight target changes, not on every relayout.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [highlightedId, relatedView]);
 
-  const totalRows = Math.ceil(items.length / cols);
-  const startRow = Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN_ROWS);
-  const visibleRowCount = Math.ceil(viewportHeight / rowHeight) + OVERSCAN_ROWS * 2;
-  const endRow = Math.min(totalRows, startRow + visibleRowCount);
+  const visibleCells = useMemo(() => {
+    const minY = scrollTop - OVERSCAN_PX;
+    const maxY = scrollTop + viewportHeight + OVERSCAN_PX;
+    return layout.cells.filter((c) => c.top + c.height >= minY && c.top <= maxY);
+  }, [layout, scrollTop, viewportHeight]);
 
-  const visibleSlice = useMemo(() => {
-    const startIdx = startRow * cols;
-    const endIdx = Math.min(items.length, endRow * cols);
-    return { startIdx, slice: items.slice(startIdx, endIdx) };
-  }, [items, startRow, endRow, cols]);
+  const handleDragStart = (e: React.DragEvent<HTMLElement>, item: GridBookmarkItem) => {
+    // Same as "select it, then 问问 Agent": the dragged card plus anything already selected.
+    const bundle = new Map(selectedMap);
+    bundle.set(item.id, item);
+    const payload = Array.from(bundle.values());
+    e.dataTransfer.effectAllowed = "copy";
+    e.dataTransfer.setData(BOOKMARK_DRAG_MIME, JSON.stringify(payload));
+    e.dataTransfer.setData("text/plain", payload.map((i) => i.url).join("\n"));
+    setContextMenu(null);
+  };
+
+  const handleDragEnd = (e: React.DragEvent<HTMLElement>) => {
+    if (e.dataTransfer.dropEffect !== "none") setSelectedMap(new Map());
+  };
 
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
@@ -495,6 +622,7 @@ export const BookmarkGrid: React.FC<BookmarkGridProps> = ({
                     <div className="target-pinned-cover-wrap">
                       <img
                         className="grid-item-cover"
+                        draggable={false}
                         src={targetImgSrc}
                         alt=""
                         loading="lazy"
@@ -560,6 +688,7 @@ export const BookmarkGrid: React.FC<BookmarkGridProps> = ({
                           <div className="grid-item-cover-wrap">
                             <img
                               className="grid-item-cover"
+                              draggable={false}
                               src={imgSrc}
                               alt=""
                               loading="lazy"
@@ -637,22 +766,9 @@ export const BookmarkGrid: React.FC<BookmarkGridProps> = ({
           ) : (
             <div
               className="virtual-spacer"
-              style={{ height: totalRows * rowHeight + 40, position: "relative" }}
+              style={{ height: layout.totalHeight + 40, position: "relative" }}
             >
-              <div
-                className="virtual-window"
-                style={{
-                  position: "absolute",
-                  top: startRow * rowHeight,
-                  left: 0,
-                  right: 0,
-                  display: "grid",
-                  gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-                  gap: GRID_GAP,
-                  padding: "12px 14px",
-                }}
-              >
-                {visibleSlice.slice.map((item) => {
+                {visibleCells.map(({ item, top, left }) => {
                   const sInfo = SOURCE_INFO[item.source] || {
                     label: item.source,
                     icon: "📌",
@@ -668,9 +784,15 @@ export const BookmarkGrid: React.FC<BookmarkGridProps> = ({
                   return (
                     <article
                       key={item.id}
+                      ref={cardRef(item.id)}
+                      data-item-id={item.id}
                       className={`grid-item virtual-card ${imgSrc ? "" : "no-cover"} ${isHighlighted ? "highlighted" : ""} ${isSelected ? "selected" : ""}`}
-                      style={{ height: cardHeight }}
+                      style={{ position: "absolute", top, left, width: cardWidth }}
                       aria-selected={isSelected}
+                      draggable
+                      title="拖到左侧对话框，可附加给 Agent"
+                      onDragStart={(e) => handleDragStart(e, item)}
+                      onDragEnd={handleDragEnd}
                       onClick={() => {
                         if (contextMenu) return;
                         toggleSelect(item);
@@ -688,10 +810,12 @@ export const BookmarkGrid: React.FC<BookmarkGridProps> = ({
                         <div className="grid-item-cover-wrap">
                           <img
                             className="grid-item-cover"
+                            draggable={false}
                             src={imgSrc}
                             alt=""
                             loading="lazy"
                             onError={(e) => {
+                              if (item.cover_url) failedCovers.add(item.cover_url);
                               const wrap = e.currentTarget.parentElement;
                               if (wrap) wrap.style.display = "none";
                             }}
@@ -751,7 +875,6 @@ export const BookmarkGrid: React.FC<BookmarkGridProps> = ({
                     </article>
                   );
                 })}
-              </div>
             </div>
           )}
           {loading && <div className="loading-more">正在加载更多收藏...</div>}
